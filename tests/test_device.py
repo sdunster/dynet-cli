@@ -23,12 +23,15 @@ from aiodynet import (
     Dynet2RequestSerialNumber,
     Dynet2SerialNumberReply,
     Dynet2SignonReply,
+    Dynet2StatusReply,
     Dynet2StatusRequest,
     DynetClient,
     Message,
+    MotionLevelReport,
     Packet,
     PhysicalStateReport,
     SetPhysicalChannelLevel,
+    StatusQuery,
     decode,
 )
 from aiodynet.testing import FakeGateway
@@ -40,6 +43,7 @@ from dynet_cli.device import (
     device_name,
     eeprom_size,
     flash,
+    motion_timer_seconds,
     render_info,
 )
 
@@ -96,6 +100,22 @@ def kitchen_frame_replies(frame: Dynet2Frame) -> Iterable[Message | Dynet2Messag
             return [ANSWERS[command]]
         case Dynet2RequestSerialNumber(box=29):
             return [Dynet2SerialNumberReply(**KITCHEN, **TO_SB, serial_number=50517129)]
+        case Dynet2StatusRequest(box=29, query=StatusQuery.BUS_VOLTAGE):
+            return [
+                Dynet2StatusReply(
+                    device_code=0xB3,
+                    box=42,
+                    **TO_SB,
+                    query=StatusQuery.BUS_VOLTAGE,
+                    data_raw=bytes(6),
+                ),
+                Dynet2StatusReply(
+                    **KITCHEN,
+                    **TO_SB,
+                    query=StatusQuery.BUS_VOLTAGE,
+                    data_raw=bytes((0, 0, 0x8C, 0, 0, 0)),
+                ),
+            ]
         case Dynet2StatusRequest(box=29):
             return [PhysicalStateReport(**KITCHEN, state_type=1, value=15)]
         case Dynet2ReadMemory(box=29, address=address, length=length):
@@ -122,7 +142,33 @@ def reads(gateway: FakeGateway) -> list[tuple[int, int]]:
     ]
 
 
+# What the pantry D5Sen (box 93) answered on 2026-12-01, shortly after motion.
+PANTRY_MOTION: dict[str, Message] = {
+    "5cb35db7020000": PhysicalStateReport(
+        device_code=0xB3, box=93, state_type=2, value=104
+    ),
+    "5cb35db70d0000": PhysicalStateReport(
+        device_code=0xB3, box=93, state_type=0x0D, value=0
+    ),
+    "5cb35db7100000": PhysicalStateReport(
+        device_code=0xB3, box=93, state_type=0x10, value=0
+    ),
+    "5cb35dc6000000": MotionLevelReport(
+        device_code=0xB3, box=93, detector=0, level_raw=0
+    ),
+    # An idle sensor at box 94 that only answers the motion timer.
+    "5cb35eb7020000": PhysicalStateReport(
+        device_code=0xB3, box=94, state_type=2, value=0xFFF0
+    ),
+    "5cfd0640000046": DeviceStatusReport(
+        device_code=0xFD, box=6, sub_opcode=0x46, data1_raw=0, data2_raw=0x8D
+    ),
+}
+
+
 def kitchen_replies(packet: Packet) -> Iterable[Message]:
+    if (answer := PANTRY_MOTION.get(packet.hex("")[:14])) is not None:
+        return [answer]
     if packet == Packet.from_hex("5cb31d40000016"):
         return [
             DeviceStatusReport(
@@ -233,6 +279,58 @@ async def test_lux(gateway: FakeGateway) -> None:
 
 async def test_lux_timeout(gateway: FakeGateway) -> None:
     code, out = await dynet(gateway, "lux", "0xb3:42", "--timeout", "0.05")
+    assert (code, out) == (EXIT_TIMEOUT, "")
+
+
+async def test_motion(gateway: FakeGateway) -> None:
+    code, out = await dynet(gateway, "motion", "0xb3:93")
+    assert code == EXIT_OK
+    assert out == (
+        "device 0xb3 box 93 (DUS360CR or DUS90CS sensor)\n"
+        "  motion timer 104s left\n"
+        "  reading 0x0d 0\n"
+        "  reading 0x10 0\n"
+        "  motion level 0\n"
+    )
+
+
+async def test_motion_json_idle_and_partial(gateway: FakeGateway) -> None:
+    code, out = await dynet(gateway, "motion", "0xb3:94", "--json", "-t", "0.05")
+    assert code == EXIT_OK
+    assert json.loads(out) == {
+        "motion_timer": 0xFFF0,
+        "motion_timer_s": -16,
+        "state_0x0d": None,
+        "state_0x10": None,
+        "motion_level": None,
+    }
+    code, out = await dynet(gateway, "motion", "0xb3:94", "-t", "0.05")
+    assert "  motion timer ran out 16s ago\n  reading 0x0d no answer\n" in out
+
+
+@pytest.mark.parametrize(
+    ("raw", "seconds"), [(None, None), (0x78, 120), (0, 0), (0xFFFD, -3)]
+)
+def test_motion_timer_seconds(raw: int | None, seconds: int | None) -> None:
+    assert motion_timer_seconds(raw) == seconds
+
+
+async def test_motion_timeout(gateway: FakeGateway) -> None:
+    code, out = await dynet(gateway, "motion", "0xb3:42", "-t", "0.05")
+    assert (code, out) == (EXIT_TIMEOUT, "")
+
+
+async def test_voltage(gateway: FakeGateway) -> None:
+    assert await dynet(gateway, "voltage", "0xfd:6") == (EXIT_OK, "14.1 V\n")
+    assert await dynet(gateway, "voltage", "0xb3:29", "--dynet2", "--json") == (
+        EXIT_OK,
+        '{"volts": 14.0}\n',
+    )
+
+
+@pytest.mark.parametrize("extra", [[], ["--dynet2"]])
+async def test_voltage_timeout(gateway: FakeGateway, extra: list[str]) -> None:
+    code, out = await dynet(gateway, "voltage", "0xb3:42", "-t", "0.05", *extra)
     assert (code, out) == (EXIT_TIMEOUT, "")
 
 

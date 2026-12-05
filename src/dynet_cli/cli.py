@@ -58,6 +58,7 @@ from .device import (
     MERGE_GAP,
     SYSTEM_BUILDER,
     NoReplyError,
+    bus_voltage,
     compact_hex_dump,
     data_ranges,
     device_info,
@@ -68,8 +69,11 @@ from .device import (
     go_back_to_work,
     hex_dump,
     light_level,
+    motion_state,
+    motion_timer_seconds,
     read_memory,
     render_info,
+    render_motion,
     reset,
 )
 from .probe import (
@@ -473,6 +477,32 @@ def build_parser() -> argparse.ArgumentParser:  # noqa: PLR0915
         description="Read-only: a DyNet 2 PE cell status poll.",
     )
     lux.add_argument("--json", action="store_true")
+
+    motion = commands.add_parser(
+        "motion",
+        parents=[device_options],
+        help="ask a motion sensor for its motion timer and readings",
+        description=(
+            "Read-only: four DyNet 1 requests (physical 0xB7 and 0xC6). The "
+            "motion timer is the seconds left before the no-motion timeout, or how "
+            "long ago it ran out."
+        ),
+    )
+    motion.add_argument("--json", action="store_true")
+
+    voltage = commands.add_parser(
+        "voltage",
+        parents=[device_options],
+        help="ask a device for the bus voltage it measures",
+        description=(
+            "Read-only: a DyNet 1 device status request (type 0x46), or with "
+            "--dynet2 the DyNet 2 status poll System Builder sends to sensors."
+        ),
+    )
+    voltage.add_argument(
+        "--dynet2", action="store_true", help="ask with a DyNet 2 status poll"
+    )
+    voltage.add_argument("--json", action="store_true")
 
     memory = commands.add_parser(
         "memory",
@@ -986,6 +1016,39 @@ async def cmd_lux(args: argparse.Namespace, out: TextIO) -> int:
     return EXIT_OK
 
 
+async def cmd_motion(args: argparse.Namespace, out: TextIO) -> int:
+    """Ask a motion sensor for its motion timer and readings."""
+    async with _client(args) as client:
+        state = await motion_state(client, args.device, args.timeout)
+    if all(value is None for value in state.values()):
+        print(f"no answer within {args.timeout:g}s", file=sys.stderr)
+        return EXIT_TIMEOUT
+    if args.json:
+        seconds = motion_timer_seconds(state["motion_timer"])
+        print(json.dumps({**state, "motion_timer_s": seconds}), file=out)
+    else:
+        print(render_motion(args.device, state), file=out)
+    return EXIT_OK
+
+
+async def cmd_voltage(args: argparse.Namespace, out: TextIO) -> int:
+    """Ask a device for the bus voltage it measures."""
+    async with _client(args) as client:
+        try:
+            volts = await bus_voltage(
+                client,
+                args.device,
+                args.source,
+                timeout=args.timeout,
+                dynet2=args.dynet2,
+            )
+        except TimeoutError:
+            print(f"no answer within {args.timeout:g}s", file=sys.stderr)
+            return EXIT_TIMEOUT
+    print(json.dumps({"volts": volts}) if args.json else f"{volts:.1f} V", file=out)
+    return EXIT_OK
+
+
 async def cmd_memory(args: argparse.Namespace, out: TextIO) -> int:
     """Read a device's memory."""
     if args.address + args.length > 0x10000:
@@ -1276,6 +1339,8 @@ ASYNC_COMMANDS = {
     "send": cmd_send,
     "info": cmd_info,
     "lux": cmd_lux,
+    "motion": cmd_motion,
+    "voltage": cmd_voltage,
     "memory": cmd_memory,
     "flash": cmd_flash,
     "device-level": cmd_device_level,

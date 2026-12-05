@@ -34,6 +34,8 @@ export DYNET_HOST=192.0.2.10 DYNET_PORT=50000
 | `dynet exercise AREA` | Sends one of each harmless command to one area and shows the replies | Yes, with `--yes`. Changes that area's lights |
 | `dynet info DEVICE:BOX` | Asks one device for its firmware and bootloader versions and builds, PCB version, serial number and whether its application is running | Yes (about seven requests). Read-only |
 | `dynet lux DEVICE:BOX` | Asks a sensor for its light level | Yes (one request). Read-only |
+| `dynet motion DEVICE:BOX` | Asks a motion sensor for the seconds left on its no-motion timer, and its other motion readings | Yes (four requests). Read-only |
+| `dynet voltage DEVICE:BOX [--dynet2]` | Asks a device for the bus voltage it measures | Yes (one request). Read-only |
 | `dynet memory DEVICE:BOX ADDRESS LENGTH` | Reads bytes of a device's memory (EEPROM) and prints a hex dump | Yes (one request per 111 bytes). Read-only |
 | `dynet dump DEVICE:BOX` | Reads a device's whole EEPROM (its size by device type, or 32 KiB) to a file, or prints a compact hex dump | Yes (one request per 111 bytes). Read-only |
 | `dynet flash DEVICE:BOX` | Makes a device blink so you can find it, then puts it back to work | Yes. The device stops sending while it flashes |
@@ -149,6 +151,12 @@ device 0xb3 box 29 (DUS360CR or DUS90CS sensor)
   max tx packet    128 bytes
 $ dynet lux 0xb3:29
 15 lux
+$ dynet motion 0xb3:93
+device 0xb3 box 93 (DUS360CR or DUS90CS sensor)
+  motion timer 104s left
+  reading 0x0d 0
+  reading 0x10 0
+  motion level 0
 $ dynet memory 0xb3:29 0x1a 5
 0x001a  00 03 94 96 51
 ```

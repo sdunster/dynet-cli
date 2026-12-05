@@ -25,12 +25,18 @@ from aiodynet import (
     Dynet2RequestSerialNumber,
     Dynet2SerialNumberReply,
     Dynet2SignonReply,
+    Dynet2StatusReply,
     Dynet2StatusRequest,
     DynetError,
     MemoryReadError,
+    PhysicalStateType,
     RequestDeviceStatus,
+    RequestMotionLevel,
+    RequestPhysicalState,
     StatusQuery,
 )
+
+from .render import motion_timer_s, motion_timer_text
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -221,6 +227,125 @@ async def light_level(
     )
     report = await client.query(request, timeout=timeout)
     return report.value
+
+
+MOTION_STATES: Final = {
+    "motion_timer": PhysicalStateType.MOTION_TIMER,
+    "state_0x0d": 0x0D,
+    "state_0x10": 0x10,
+}
+"""The readings `motion_state` asks for, by name. A D5Sen answers all three;
+only the motion timer's meaning is known."""
+
+MOTION_LABELS: Final = {
+    "motion_timer": "motion timer",
+    "state_0x0d": "reading 0x0d",
+    "state_0x10": "reading 0x10",
+    "motion_level": "motion level",
+}
+
+
+async def motion_state(
+    client: DynetClient, device: Address, timeout: float
+) -> dict[str, int | None]:
+    """Ask a motion sensor for its motion readings, with DyNet 1 requests.
+
+    Returns each raw value by name (see `MOTION_LABELS`), or None where the
+    sensor didn't answer. Sends four requests.
+    """
+    code, box = device
+    result: dict[str, int | None] = {}
+    for name, state_type in MOTION_STATES.items():
+        request = RequestPhysicalState(device_code=code, box=box, state_type=state_type)
+        report = await _ask(client.query(request, timeout=timeout))
+        result[name] = None if report is None else report.value
+    level = await _ask(
+        client.query(RequestMotionLevel(device_code=code, box=box), timeout=timeout)
+    )
+    result["motion_level"] = None if level is None else level.level_raw
+    return result
+
+
+def motion_timer_seconds(raw: int | None) -> int | None:
+    """Return the no-motion countdown: seconds left, or negative once it ran out.
+
+    The sensor counts a 16-bit value down through zero and on from 0xFFFF
+    (see aiodynet's `PhysicalStateReport.motion_timer_s`).
+    """
+    if raw is None:
+        return None
+    return motion_timer_s(raw)
+
+
+def render_motion(device: Address, state: Mapping[str, int | None]) -> str:
+    """Format `motion_state` for people."""
+    lines = [device_name(device)]
+    for key, label in MOTION_LABELS.items():
+        value = state[key]
+        if value is None:
+            text = "no answer"
+        elif key == "motion_timer":
+            text = motion_timer_text(value)
+        else:
+            text = str(value)
+        lines.append(f"  {label:<13}{text}")
+    return "\n".join(lines)
+
+
+async def bus_voltage(
+    client: DynetClient,
+    device: Address,
+    source: Address,
+    *,
+    timeout: float,
+    dynet2: bool = False,
+) -> float:
+    """Ask a device for the DyNet bus voltage it measures, in volts.
+
+    Panels and relay controllers answered the DyNet 1 request at one site;
+    System Builder asked sensors with the DyNet 2 one (`dynet2`). Raises
+    `TimeoutError` if no answer arrives in `timeout` seconds.
+    """
+    code, box = device
+    if not dynet2:
+        report = await client.query(
+            RequestDeviceStatus(
+                device_code=code, box=box, status_type=DeviceStatusType.BUS_VOLTAGE
+            ),
+            timeout=timeout,
+        )
+        assert report.volts is not None  # noqa: S101 - query matched the type
+        return report.volts
+    loop = asyncio.get_running_loop()
+    back: asyncio.Future[float] = loop.create_future()
+
+    def match(received: Received) -> None:
+        message = received.message
+        if (
+            isinstance(message, Dynet2StatusReply)
+            and (message.device_code, message.box) == device
+            and message.volts is not None
+            and not back.done()
+        ):
+            back.set_result(message.volts)
+
+    unsubscribe = client.subscribe(match)
+    try:
+        async with asyncio.timeout(timeout):
+            await client.send(
+                Dynet2StatusRequest(
+                    device_code=code,
+                    box=box,
+                    source_device_code=source[0],
+                    source_box=source[1],
+                    query=StatusQuery.BUS_VOLTAGE,
+                    first=0,
+                    last=0,
+                )
+            )
+            return await back
+    finally:
+        unsubscribe()
 
 
 async def read_memory(  # noqa: PLR0913
