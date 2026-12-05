@@ -367,9 +367,9 @@ def test_summary_all_decoded() -> None:
     assert text == "0 packet(s)\nBy type:\nEverything decoded to a typed message."
 
 
-# The gateway's answer to "who are you": a frame aiodynet has no type for.
-WHO_REPLY = Dynet2Frame.from_hex(
-    "ac 04 83 dc 00 5a dc 00 5a 00 00 0d 00 00 00 00 00 00 31 ac"
+# A frame type (0x7f) aiodynet has no type for.
+UNTYPED = Dynet2Frame.from_hex(
+    "ac 04 7f dc 00 5a dc 00 5a 00 00 0d 00 00 00 00 00 00 f1 a8"
 )
 AREA_20 = Packet.from_hex("1c 14 ff 2f 00 00 ff a3")
 
@@ -384,13 +384,13 @@ def test_describe_greeting() -> None:
 
 
 def test_describe_dynet2() -> None:
-    message = decode(WHO_REPLY)
+    message = decode(UNTYPED)
     assert describe(message) == "DyNet 2 frame, 20 bytes (not decoded)"
     assert message_kind(message) == "Unknown DyNet 2 frame"
     assert message_area(message) is None
     assert to_json(message) == {
         "type": "UnknownDynet2Message",
-        "frame": WHO_REPLY.hex(""),
+        "frame": UNTYPED.hex(""),
     }
 
 
@@ -403,19 +403,19 @@ def test_describe_signon_request() -> None:
 
 def test_dynet2_round_trip() -> None:
     out = io.StringIO()
-    CaptureWriter(out).packet(5.0, "rx", WHO_REPLY)
-    assert out.getvalue() == f'{{"t":5.0,"dir":"rx","dynet2":"{WHO_REPLY.hex("")}"}}\n'
+    CaptureWriter(out).packet(5.0, "rx", UNTYPED)
+    assert out.getvalue() == f'{{"t":5.0,"dir":"rx","dynet2":"{UNTYPED.hex("")}"}}\n'
     assert list(read_records(out.getvalue().splitlines())) == [
-        PacketRecord(time=5.0, direction="rx", raw=WHO_REPLY)
+        PacketRecord(time=5.0, direction="rx", raw=UNTYPED)
     ]
 
 
 def test_reader_frames_dynet2_in_plain_hex() -> None:
-    raw = (bytes(WHO_REPLY) + bytes(AREA_20)).hex()
-    records = list(read_records([WHO_REPLY.hex(), raw[:10], raw[10:]]))
+    raw = (bytes(UNTYPED) + bytes(AREA_20)).hex()
+    records = list(read_records([UNTYPED.hex(), raw[:10], raw[10:]]))
     assert records == [
-        PacketRecord(time=None, direction=None, raw=WHO_REPLY),
-        PacketRecord(time=None, direction=None, raw=WHO_REPLY),
+        PacketRecord(time=None, direction=None, raw=UNTYPED),
+        PacketRecord(time=None, direction=None, raw=UNTYPED),
         PacketRecord(time=None, direction=None, raw=AREA_20),
     ]
 
@@ -423,14 +423,14 @@ def test_reader_frames_dynet2_in_plain_hex() -> None:
 def test_summary_counts_frames_and_lists_unknown_ones() -> None:
     summary = Summary()
     for _ in range(3):
-        summary.add(PacketRecord(time=None, direction="rx", raw=WHO_REPLY))
+        summary.add(PacketRecord(time=None, direction="rx", raw=UNTYPED))
     odd = Packet.from_hex("1c 03 00 99 00 00 ff")  # an opcode nobody decodes
     summary.add(PacketRecord(time=None, direction="rx", raw=odd))
     text = summary.render()
     assert text.startswith("1 packet(s) and 3 DyNet 2 frame(s)\n")
     assert "      3  Unknown DyNet 2 frame" in text
     assert "Undecoded (2 distinct):" in text
-    assert f"      3  {WHO_REPLY.hex('')}" in text
+    assert f"      3  {UNTYPED.hex('')}" in text
 
 
 def test_signon_reply_is_described_and_converted() -> None:
@@ -663,6 +663,55 @@ DEVICE_MESSAGES = [
     ),
 ]
 
+# Typed in aiodynet after 0.6.1, from captures on 2026-11-29 and 2026-12-01.
+MORE_DEVICE_MESSAGES = [
+    ("5cfd0640000046", "device 0xfd box 6: which bus voltage?"),
+    ("5cfd0641008d46", "device 0xfd box 6: bus voltage 14.1 V"),
+    (
+        "ac 04 82 da 00 01 b3 00 1d 00 14 00 00 00 00 00 00 00",
+        "device 0xb3 box 29: bus voltage? (from device 0xda box 1)",
+    ),
+    (
+        "ac 05 83 b3 00 1d da 00 01 00 00 14 00 00 00 00 00 00 8c 00 00 00",
+        "device 0xb3 box 29: bus voltage 14.0 V (to device 0xda box 1)",
+    ),
+    (
+        "ac 04 83 dc 00 5a dc 00 5a 00 00 0d 00 00 00 00 00 00",
+        "device 0xdc box 90: status 0x000d (0-0): 00 00 (to device 0xdc box 90)",
+    ),
+    ("5cfd06e8fd0603", "device 0xfd box 6: who is at this address? (first round)"),
+    ("5cfd06e8fd0604", "device 0xfd box 6: who is at this address? (next round)"),
+    (
+        "5cfd06e8fd0805",
+        "device 0xfd box 6: who is at this address? (mode 0x05, checking fd 08)",
+    ),
+    ("5cfd4be90000df", "device 0xfd box 75: here, cookie 0xdf"),
+    ("5cfd06ea830001", "device 0xfd box 6: acknowledge cookie 0x83"),
+    ("5cb336eac13601", "device 0xb3 box 54: acknowledge cookie 0xc1 data 0x36"),
+    ("5cb336eac10002", "device 0xb3 box 54: acknowledge cookie 0xc1 flag 0x02"),
+    (
+        "ac 04 81 fd 00 17 aa 55 55 00 00 00 03 23 1f 1f 00 00",
+        (
+            "device 0xfd box 23: restarted, told all devices, firmware 03.23, "
+            "max rx 128 / tx 128 bytes, port 0, slave 0"
+        ),
+    ),
+    ("5cb35db7020000", "device 0xb3 box 93: which motion timer?"),
+    ("5cb35db7010000", "device 0xb3 box 93: which light level?"),
+    ("5cb35db70d0000", "device 0xb3 box 93: which physical state 0x0d?"),
+    ("5cb35db8020068", "device 0xb3 box 93: motion timer: 104s left"),
+    ("5cb35db802fff0", "device 0xb3 box 93: motion timer: ran out 16s ago"),
+    ("5cb336b8020000", "device 0xb3 box 54: motion timer: ran out 0s ago"),
+    ("5cb35dc6000000", "device 0xb3 box 93: which motion level? (detector 0)"),
+    ("5cb35dc7000000", "device 0xb3 box 93: motion level 0 (detector 0)"),
+]
+
+
+@pytest.mark.parametrize(("text", "expected"), MORE_DEVICE_MESSAGES)
+def test_describe_more_device_messages(text: str, expected: str) -> None:
+    raw = Dynet2Frame.from_hex(text) if text.startswith("ac") else Packet.from_hex(text)
+    assert describe(decode(raw)) == expected
+
 
 @pytest.mark.parametrize(("text", "expected"), DEVICE_MESSAGES)
 def test_describe_device_messages(text: str, expected: str) -> None:
@@ -681,4 +730,4 @@ def test_long_data_is_cut_short() -> None:
 
 def test_describe_dynet2_rejects_other_messages() -> None:
     with pytest.raises(AssertionError, match="not a typed DyNet 2 message"):
-        _describe_dynet2(UnknownDynet2Message(frame=WHO_REPLY))
+        _describe_dynet2(UnknownDynet2Message(frame=UNTYPED))

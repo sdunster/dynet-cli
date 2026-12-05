@@ -8,11 +8,11 @@ resolution-markers = [
 
 [[package]]
 name = "aiodynet"
-version = "0.6.1"
+version = "0.7.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/ea/98/a804d153b2b2d35ac023d30eeb1e0976290f3757cccda6ecd0ad64ffa59f/aiodynet-0.6.1.tar.gz", hash = "sha256:fcab72dedc6feefa3add74f678ce099c83a0adcad154ff330e40338bac6f3b71", size = 92236, upload-time = "2026-11-28T10:39:19.903Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9a/b9/a272c0e1008a875db8b695f9ba00b683a03d67dc480dbdc8c67dfc1d46d6/aiodynet-0.7.0.tar.gz", hash = "sha256:82fa651af8d0dbed92b142d25ef30b47364a952e41d13eff72b77bd20d790b91", size = 111294, upload-time = "2026-12-05T09:52:22.661Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bf/71/0c049abb9f423663f4be0ac8454f816bfceacb89b5489ce5cb07edd868a1/aiodynet-0.6.1-py3-none-any.whl", hash = "sha256:ed943469c283d0381661c53f772edd82bc0f5cbe6a71e7352022364a8e34bd21", size = 59627, upload-time = "2026-11-28T10:39:19.082Z" },
+    { url = "https://files.pythonhosted.org/packages/1a/16/d5fd8bbff452830ce4f237e9b2a5daf781727c6bb6f07c2e2a94be3bb188/aiodynet-0.7.0-py3-none-any.whl", hash = "sha256:40a7dddf9471152dfa34d29aa759a426dbce20ca987ae14a925ca54c272ab538", size = 65319, upload-time = "2026-12-05T09:52:21.837Z" },
 ]
 
 [[package]]
@@ -203,7 +203,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "aiodynet", specifier = ">=0.6.0" }]
+requires-dist = [{ name = "aiodynet", specifier = ">=0.7.0" }]
 
 [package.metadata.requires-dev]
 dev = [

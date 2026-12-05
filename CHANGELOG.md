@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+Requires aiodynet 0.7.0.
+
+- `monitor` and `decode` describe the messages aiodynet now types: bus
+  voltage (DyNet 1 status 0x46 and DyNet 2 status replies), the box number
+  conflict check (0xE8-0xEA), the sign-on a device broadcasts after a
+  reset, and motion sensor queries and replies (0xB7/0xB8, 0xC6/0xC7).
+
 ## 0.2.5 (2026-11-28)
 
 - `decode --json` prints a capture's events (connections, gaps, noise) as

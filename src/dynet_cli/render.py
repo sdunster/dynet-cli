@@ -38,6 +38,7 @@ from aiodynet import (
     Dynet2RequestSerialNumber,
     Dynet2SerialNumberReply,
     Dynet2SignonReply,
+    Dynet2StatusReply,
     Dynet2StatusRequest,
     Dynet2TunnelData,
     Dynet2WriteMemory,
@@ -50,11 +51,17 @@ from aiodynet import (
     LinearPresetSelect,
     LogicalMessage,
     MotionActivitySync,
+    MotionLevelReport,
     OccupancyDetectionAllPresets,
     Packet,
     Panic,
     PhysicalMessage,
     PhysicalStateReport,
+    PhysicalStateType,
+    PresenceAcknowledge,
+    PresenceAnswer,
+    PresenceMode,
+    PresenceQuery,
     PresetLevelReport,
     PresetReport,
     PresetSelect,
@@ -66,6 +73,8 @@ from aiodynet import (
     RequestChannelLevel,
     RequestDeviceStatus,
     RequestFirmwareVersion,
+    RequestMotionLevel,
+    RequestPhysicalState,
     RequestPreset,
     RequestPresetLevel,
     RequestSignon,
@@ -102,6 +111,19 @@ AREA_COMMAND_TEXT = {
 }
 
 
+def motion_timer_s(raw: int) -> int:
+    """Read a raw motion timer: seconds left, or negative once it ran out."""
+    return raw - 0x10000 if raw & 0x8000 else raw
+
+
+def motion_timer_text(raw: int) -> str:
+    """Describe a raw motion timer value for people."""
+    seconds = motion_timer_s(raw)
+    if seconds > 0:
+        return f"{seconds}s left"
+    return f"ran out {-seconds}s ago"
+
+
 def _fade(seconds: float) -> str:
     return f" fade {seconds:g}s" if seconds else ""
 
@@ -133,6 +155,17 @@ def _dynet2_device(device_code: int, box: int) -> str:
 STATUS_TYPE_TEXT: dict[int, str] = {
     DeviceStatusType.DO_D2_SIGNON: "sign on",
     DeviceStatusType.BOOTLOADER_RUNNING_REASON: "bootloader running reason",
+    DeviceStatusType.BUS_VOLTAGE: "bus voltage",
+}
+
+STATE_TYPE_TEXT: dict[int, str] = {
+    PhysicalStateType.LIGHT_LEVEL: "light level",
+    PhysicalStateType.MOTION_TIMER: "motion timer",
+}
+
+PRESENCE_MODE_TEXT: dict[int, str] = {
+    PresenceMode.FIRST_ROUND: "first round",
+    PresenceMode.NEXT_ROUND: "next round",
 }
 
 COMMAND_TEXT: dict[int, str] = {
@@ -151,6 +184,7 @@ STATUS_QUERY_TEXT: dict[int, str] = {
     StatusQuery.PE_CELL_RAW_LIGHT_LEVEL: "raw light level?",
     StatusQuery.PE_CELL_LIGHT_LEVEL: "light level?",
     StatusQuery.MOTION_POWER_LEVEL: "motion power level?",
+    StatusQuery.BUS_VOLTAGE: "bus voltage?",
 }
 
 HEX_PREVIEW = 16
@@ -168,6 +202,8 @@ def _hex_preview(data: bytes) -> str:
 
 def _describe_physical(message: AnyMessage) -> str:  # noqa: C901, PLR0911
     """Describe a physical message, after the device prefix."""
+    if (text := _describe_sensor(message) or _describe_presence(message)) is not None:
+        return text
     match message:
         case RequestSignon():
             return "sign on"
@@ -186,17 +222,57 @@ def _describe_physical(message: AnyMessage) -> str:  # noqa: C901, PLR0911
             return f"which firmware version?{_raw('processor', processor)}"
         case SetPhysicalChannelLevel(channel=channel, fade_raw=fade):
             return f"channel {channel}: set {message.percent:.0f}%{_raw('fade', fade)}"
-        case PhysicalStateReport(state_type=state, value=value):
-            if message.lux is not None:
-                return f"light level {message.lux} lux"
-            return f"physical state 0x{state:02x} is {value}"
         case RawLightLevelReport(level=level):
             return f"raw light level {level}"
     msg = f"not a physical message: {message!r}"
     raise AssertionError(msg)
 
 
+def _state_type(state_type: int) -> str:
+    return STATE_TYPE_TEXT.get(state_type, f"physical state 0x{state_type:02x}")
+
+
+def _describe_sensor(message: AnyMessage) -> str | None:  # noqa: PLR0911
+    """Describe sensor requests and readings; `None` for anything else."""
+    match message:
+        case RequestPhysicalState(state_type=state):
+            return f"which {_state_type(state)}?"
+        case PhysicalStateReport(state_type=state, value=value):
+            if message.lux is not None:
+                return f"light level {message.lux} lux"
+            if state == PhysicalStateType.MOTION_TIMER:
+                return f"motion timer: {motion_timer_text(value)}"
+            return f"{_state_type(state)} is {value}"
+        case RequestMotionLevel(detector=detector):
+            return f"which motion level? (detector {detector})"
+        case MotionLevelReport(detector=detector, level_raw=level):
+            return f"motion level {level} (detector {detector})"
+    return None
+
+
+def _describe_presence(message: AnyMessage) -> str | None:
+    """Describe the box number conflict check; `None` for anything else."""
+    match message:
+        case PresenceQuery(mode=mode):
+            round_text = PRESENCE_MODE_TEXT.get(mode, f"mode 0x{mode:02x}")
+            checked = ""
+            if (
+                message.checked_device_code is not None
+                or message.checked_box is not None
+            ):
+                checked = f", checking {message.to_packet().data[4:6].hex(' ')}"
+            return f"who is at this address? ({round_text}{checked})"
+        case PresenceAnswer(cookie=cookie, reserved_raw=reserved):
+            return f"here, cookie 0x{cookie:02x}{_raw('data', reserved)}"
+        case PresenceAcknowledge(cookie=cookie, data_raw=data, flag=flag):
+            flag_text = "" if flag == 1 else f" flag 0x{flag:02x}"
+            return f"acknowledge cookie 0x{cookie:02x}{_raw('data', data)}{flag_text}"
+    return None
+
+
 def _describe_status_report(report: DeviceStatusReport) -> str:
+    if report.volts is not None:
+        return f"bus voltage {report.volts:.1f} V"
     if report.application_running is True:
         return "running its application (not the bootloader)"
     if report.application_running is False:
@@ -395,6 +471,8 @@ def _describe_dynet2(message: Dynet2Message) -> str:  # noqa: C901, PLR0911, PLR
             text = STATUS_QUERY_TEXT.get(query, f"status 0x{query:04x}?")
             sensors = "" if (first, last) in {(0, 0), (1, 1)} else f" ({first}-{last})"
             return f"{_own(message)}: {text}{sensors}{_asked_by(message)}"
+        case Dynet2StatusReply():
+            return _describe_status_reply(message)
         case Dynet2TunnelData():
             return _describe_tunnel(message)
         case Dynet2RequestChannelLevel(area=area, channel=channel, join=join):
@@ -461,6 +539,17 @@ def _describe_tunnel(message: Dynet2TunnelData) -> str:
     )
 
 
+def _describe_status_reply(reply: Dynet2StatusReply) -> str:
+    if reply.volts is not None:
+        text = f"bus voltage {reply.volts:.1f} V"
+    else:
+        text = (
+            f"status 0x{reply.query:04x} ({reply.first}-{reply.last}): "
+            f"{_hex_preview(reply.data_raw)}"
+        )
+    return f"{_own(reply)}: {text}{_to(reply)}"
+
+
 def _describe_signon_reply(reply: Dynet2SignonReply) -> str:
     # The 44-byte form comes from the all-devices address, not the sender's.
     source = (
@@ -471,8 +560,9 @@ def _describe_signon_reply(reply: Dynet2SignonReply) -> str:
     target = _dynet2_device(reply.target_device_code, reply.target_box)
     ipv6 = "" if reply.ipv6_address is None else f", IPv6 {reply.ipv6_address}"
     kind = "bootloader" if reply.bootloader else "firmware"
+    verb = "restarted, told" if reply.after_reset else "signed on to"
     return (
-        f"{source}: signed on to {target}, "
+        f"{source}: {verb} {target}, "
         f"{kind} {reply.firmware_version}, max rx {reply.max_rx_size} / "
         f"tx {reply.max_tx_size} bytes, port {reply.port}, slave {reply.slave}{ipv6}"
     )
